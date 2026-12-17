@@ -64,6 +64,8 @@ _ABREVIATIONS_EPCI = (
 # necessaire (agregation EPCI/EPT/commune, centroides...).
 CODE_COMMUNE_PARIS = "75056"
 NOM_COMMUNE_PARIS  = "Ville de Paris"
+# Métropole du Grand Paris : EPCI que les 11 EPT et Paris partitionnent.
+CODE_EPCI_MGP = "200054781"
 
 log = logging.getLogger(__name__)
 

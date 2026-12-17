@@ -1720,8 +1720,8 @@ def _warn_valeur_territoire_absente(
     Met en évidence (fond + police grasse, couleurs paramétrables - rouge par
     défaut, même style que l'alerte de zone du bloc ⓪) la cellule
     « Territoire » elle-même d'une ligne de pivot/recalage vide - cas typique
-    d'une sélection EPT/Paris sur un indicateur qui n'existe qu'à la maille
-    EPCI (résidentiel, tertiaire, DJU, énergie-climat...). L'alerte s'éteint
+    d'un indicateur non publié pour la sélection (consommation des déchets
+    en Île-de-France, secret statistique...). L'alerte s'éteint
     dès que l'utilisateur renseigne sa correction manuelle : elle ne signale
     que ce qui reste à trancher, pas ce qui a déjà été corrigé.
 
@@ -2087,8 +2087,8 @@ def _build_caract_territoire(wb, sheet_name: str, zones: list[str]) -> None:
             f'&IF(${UP}{r}=1,""," ("&${MP}{r}&")")'
         )
         ws.range((r, pc + 2)).formula = f'=IFERROR(INDEX(Catalogue_data_EPCI[unite],MATCH($D{r},Catalogue_data_EPCI[code],0)),"")'
-        # Même garde que le bloc ③ (dispo=0 → "") : un pivot absent à la maille
-        # sélectionnée (ex. EPT/Paris sur résidentiel, tertiaire, DJU...) doit
+        # Même garde que le bloc ③ (dispo=0 → "") : un pivot absent pour la
+        # sélection (ex. consommation des déchets en Île-de-France) doit
         # remonter vide, pas un 0 indiscernable d'une vraie valeur nulle -
         # sinon "Retenu" adopte silencieusement ce faux zéro.
         if col:

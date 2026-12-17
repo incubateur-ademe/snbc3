@@ -94,6 +94,18 @@ Note EPCI fusionnés :
   détectées dans les fichiers Insee (sources/geo_epci.load_fusions_epci). Une
   commune qui change d'EPCI sans fusion reste comptée dans son ancien EPCI :
   le bouquet ne descend pas à la commune.
+
+Note EPT et Paris :
+  Les 11 EPT de la Métropole du Grand Paris sont publiés dans une ressource
+  distincte du bouquet (bouquet-indicateurs-orec-ept, colonnes code_ept /
+  nom_ept, sans completude), au même millésime et aux mêmes années que les
+  EPCI franciliens (Airparif / AREC Île-de-France). Ses lignes sont reprises
+  telles quelles, colonne maille = "EPT" ; leurs totaux égalent la somme des
+  secteurs publiés (un secteur absent, comme les déchets de cinq EPT, n'y
+  contribue pas). Paris (75056), qui n'appartient à aucun EPT, n'est publié
+  nulle part : il est déduit par différence, MGP - somme des 11 EPT, par
+  indicateur et par année, seulement si la MGP et les 11 totaux de la famille
+  (émissions ou consommations) sont publiés ; qualité "difference_mgp".
 """
 
 import io
@@ -105,6 +117,7 @@ import pandas as pd
 import requests
 
 from config.settings import INPUT_DIR, INTERIM_DIR
+from sources.geo_epci import CODE_COMMUNE_PARIS, CODE_EPCI_MGP
 
 log = logging.getLogger(__name__)
 
@@ -117,7 +130,7 @@ SOURCE_META = {
         "data.gouv.fr par le reseau RARE."
     ),
     "urls": "https://www.data.gouv.fr/datasets/bouquet-dindicateurs-communs-energie-climat-des-orec",
-    "niveau_geo": "EPCI (donnees directes)",
+    "niveau_geo": "EPCI et EPT (donnees directes), Paris par difference",
     "annees": "2005 - derniere annee disponible",
     "format": "CSV (API data.gouv.fr)",
     "acces": "Automatique (telechargement)",
@@ -134,7 +147,9 @@ SOURCE_META = {
         "Emissions Grand Est (region 44) reprises du bouquet v2.4 : la v2.5 (22/10/2026) ne porte que les "
         "emissions energetiques (data/input/orec_grand_est_emissions_v2.4.csv). "
         "EPCI issu d'une fusion au 1er janvier publie sous les anciens codes : recompose par somme "
-        "(qualite fusion_epci)."
+        "(qualite fusion_epci). "
+        "EPT de la Metropole du Grand Paris : ressource distincte du bouquet (bouquet-indicateurs-orec-ept) ; "
+        "Paris (75056) par difference MGP - somme des 11 EPT (qualite difference_mgp)."
     ),
     "indicateurs": [
         {"code": "EC_CONSO_RESIDENTIEL",       "label": "Conso. energie finale - residentiel",             "unite": "GWh", "methode_agregation": "Somme", "annees": "2005-2022"},
@@ -162,6 +177,11 @@ SOURCE_META = {
 # ---------------------------------------------------------------------------
 _URL_CONSO_SECTEUR = "https://www.data.gouv.fr/api/1/datasets/r/ad9b1fce-7d2e-4cdf-a8ab-cfec6da113a8"
 _URL_EMIS_SECTEUR  = "https://www.data.gouv.fr/api/1/datasets/r/255330e8-3001-4f02-b2b9-f3df0ef7f0b8"
+# EPT de la Métropole du Grand Paris : émissions et consommations dans un même
+# fichier, colonnes code_ept / nom_ept (cf. docstring, note EPT et Paris).
+_URL_EPT           = "https://www.data.gouv.fr/api/1/datasets/r/a22c5a0f-24cb-4650-b546-b6e5adb2a767"
+# Fichiers téléchargés et maille de leurs lignes (colonne `maille` du cache brut).
+_FICHIERS = ((_URL_CONSO_SECTEUR, "EPCI"), (_URL_EMIS_SECTEUR, "EPCI"), (_URL_EPT, "EPT"))
 
 _RAW_CACHE_PATH     = INTERIM_DIR / "energie_climat_raw.parquet"
 # Expiration mensuelle : le bouquet est republié plusieurs fois par an (v2.0 à
@@ -170,12 +190,12 @@ _RAW_CACHE_TTL_DAYS = 30
 # Cache brut précédent, conservé quand un retéléchargement change le contenu.
 _RAW_CACHE_PRECEDENT_PATH = INTERIM_DIR / "energie_climat_raw_precedent.parquet"
 _RAW_COLONNES = ["code_epci", "annee", "id_orec", "valeur", "confidentiel",
-                 "code_region", "completude"]
+                 "code_region", "completude", "maille"]
 
 # Version du format des caches par année (energie_climat_{annee}_v*.parquet) :
 # à incrémenter quand la règle de sélection des valeurs change, pour ne pas
 # resservir un cache calculé avec l'ancienne.
-_CACHE_VERSION = 6
+_CACHE_VERSION = 7
 
 # Substitutions de données publiées jugées erronées (cf. docstring du module) :
 # les lignes du bouquet dont le code région (simple ou composé) contient
@@ -202,6 +222,10 @@ QUALITE_CHEVAL_NON_VERIFIABLE = "cheval_non_verifiable"
 QUALITE_SOMME_SECTEURS = "somme_secteurs"
 # EPCI issu d'une fusion, recomposé par somme des EPCI qu'il réunit.
 QUALITE_FUSION_EPCI = "fusion_epci"
+# Paris, déduit par différence MGP - somme des EPT (cf. docstring du module).
+QUALITE_DIFFERENCE_MGP = "difference_mgp"
+# EPT de la Métropole du Grand Paris, tous requis pour déduire Paris.
+_N_EPT_MGP = 11
 
 # ---------------------------------------------------------------------------
 # Mapping ID indicateur OREC → code interne
@@ -270,13 +294,19 @@ def _load_raw() -> pd.DataFrame:
         completude   (bool)  - True pour le total d'un EPCI à cheval ; False
                                pour un EPCI à une seule région, comme pour la
                                part d'un EPCI à cheval limitée à une région
+        maille       (str)   - "EPCI", ou "EPT" pour la ressource des EPT de
+                               la Métropole du Grand Paris (code EPT dans
+                               code_epci)
     """
     ancien = None
     if _RAW_CACHE_PATH.exists():
         age_days = _age_jours(_RAW_CACHE_PATH)
         cache = pd.read_parquet(_RAW_CACHE_PATH)
         if not set(_RAW_COLONNES) <= set(cache.columns):
-            log.info("Énergie-climat : cache brut sans code_region/completude, retéléchargement")
+            log.info(
+                "Énergie-climat : cache brut d'un format antérieur "
+                f"(sans {', '.join(sorted(set(_RAW_COLONNES) - set(cache.columns)))}), retéléchargement"
+            )
         elif age_days < _RAW_CACHE_TTL_DAYS:
             log.info(f"Énergie-climat : cache brut utilisé ({age_days:.0f} j)")
             return cache
@@ -288,9 +318,10 @@ def _load_raw() -> pd.DataFrame:
             ancien = cache
 
     dfs = []
-    for url in [_URL_CONSO_SECTEUR, _URL_EMIS_SECTEUR]:
+    for url, maille in _FICHIERS:
         log.info(f"Téléchargement {url} ...")
-        dfs.append(_download_csv(url))
+        d = _download_csv(url).rename(columns={"code_ept": "code_epci", "nom_ept": "nom_epci"})
+        dfs.append(d.assign(maille=maille))
     df = pd.concat(dfs, ignore_index=True)
 
     df = df.rename(columns={"id_indicateur": "id_orec", "annee_ref": "annee"})
@@ -372,6 +403,8 @@ def _lire_substitution(fichier) -> pd.DataFrame:
     df["valeur"] = pd.to_numeric(df["valeur"], errors="coerce")
     for col in ("confidentiel", "completude"):
         df[col] = df[col].astype(str).str.strip().str.lower().isin(("true", "1"))
+    if "maille" not in df.columns:
+        df["maille"] = "EPCI"
     return df[_RAW_COLONNES]
 
 
@@ -515,6 +548,72 @@ def _valeur_cheval(grp: pd.DataFrame, annee: int) -> tuple[float, str]:
     return float("nan"), "secret_stat" if complets["confidentiel"].any() else "absent"
 
 
+def _paris_par_difference(df: pd.DataFrame, n_ept: int | None = None) -> pd.DataFrame:
+    """
+    Lignes brutes de Paris (75056), déduites par différence MGP - somme des
+    EPT, par (indicateur, année) - cf. docstring du module, note EPT et Paris.
+
+    `df` : bouquet dédupliqué (une ligne par code, indicateur, année), colonne
+    maille comprise. Une différence n'est calculée que si la MGP est publiée et
+    si les `n_ept` EPT (défaut : _N_EPT_MGP, nombre fixé pour qu'un EPT absent
+    de la ressource ne soit pas imputé à Paris) publient le total de la
+    famille (émissions 0101 ou consommations 0201) cette année-là : un secteur
+    absent d'un EPT dont le total est publié vaut alors 0. Un EPT masqué rend
+    Paris masqué ; une différence négative au-delà des arrondis est écartée.
+    """
+    n_ept = _N_EPT_MGP if n_ept is None else n_ept
+    vide = df.iloc[0:0]
+    if "maille" not in df.columns:
+        return vide
+    ept = df[df["maille"] == "EPT"]
+    mgp = df[(df["code_epci"] == CODE_EPCI_MGP) & (df["maille"] != "EPT")]
+    if ept.empty or mgp.empty:
+        return vide
+
+    totaux = ept[ept["id_orec"].str.endswith(".0100") & ept["valeur"].notna()]
+    n_totaux = totaux.groupby([totaux["id_orec"].str[:5], "annee"])["code_epci"].nunique()
+    familles_completes = set(n_totaux[n_totaux == n_ept].index)
+    somme_ept = ept.groupby(["id_orec", "annee"]).agg(
+        somme=("valeur", "sum"), masque=("confidentiel", "any")
+    )
+
+    lignes, negatives = [], []
+    for r in mgp.itertuples(index=False):
+        if (r.id_orec[:5], r.annee) not in familles_completes:
+            continue
+        cle = (r.id_orec, r.annee)
+        somme, masque = (
+            (float(somme_ept.at[cle, "somme"]), bool(somme_ept.at[cle, "masque"]))
+            if cle in somme_ept.index else (0.0, False)
+        )
+        if r.confidentiel or masque:
+            valeur, confidentiel = float("nan"), True
+        elif pd.isna(r.valeur):
+            continue
+        else:
+            valeur, confidentiel = float(r.valeur) - somme, False
+            if abs(valeur) <= 1e-6 * max(abs(float(r.valeur)), 1.0):
+                valeur = 0.0
+            elif valeur < 0:
+                negatives.append(f"{r.id_orec} {r.annee}")
+                continue
+        lignes.append({
+            "code_epci": CODE_COMMUNE_PARIS, "annee": r.annee, "id_orec": r.id_orec,
+            "valeur": valeur, "confidentiel": confidentiel, "code_region": "11",
+            "completude": False, "maille": "COMMUNE",
+        })
+    if negatives:
+        log.warning(
+            f"Énergie-climat : Paris par différence MGP - EPT négatif, écarté "
+            f"({len(negatives)} : {', '.join(negatives[:5])})"
+        )
+    if not lignes:
+        return vide
+    paris = pd.DataFrame(lignes)
+    paris["annee"] = paris["annee"].astype(df["annee"].dtype)
+    return paris[[c for c in df.columns if c in paris.columns]]
+
+
 def _recomposer_fusions(
     df_wide: pd.DataFrame, df_qualite: pd.DataFrame, fusions: dict[str, list[str]], annee: int,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -590,15 +689,18 @@ def extract_indicators(annee: int, fusions: dict[str, list[str]] | None = None) 
 
     Retourne
     --------
-    (df_wide, df_qualite) - deux DataFrames indexés sur code_epci (str, 9 chiffres),
-    avec les mêmes colonnes (codes indicateurs) :
+    (df_wide, df_qualite) - deux DataFrames indexés sur code_epci (str : code
+    EPCI ou EPT à 9 chiffres, 75056 pour Paris), avec les mêmes colonnes
+    (codes indicateurs) :
       - df_wide   : valeurs numériques (NaN si absentes)
       - df_qualite : qualité par valeur - "ok" (donnée exacte),
                      "extrapolé" (prochaine valeur disponible, ou dernière si aucune n'existe après),
                      "secret_stat" (masquée) ; pour un EPCI à cheval sur deux
                      régions : "interpolé_cheval", "extrapolé_cheval" ou
                      "cheval_non_verifiable" ; pour un EPCI fusionné
-                     recomposé : "fusion_epci" (cf. docstring du module)
+                     recomposé : "fusion_epci" ; pour Paris, déduit par
+                     différence MGP - EPT : "difference_mgp" (cf. docstring
+                     du module)
     """
     cache_path         = INTERIM_DIR / f"energie_climat_{annee}_v{_CACHE_VERSION}.parquet"
     cache_qualite_path = INTERIM_DIR / f"energie_climat_{annee}_v{_CACHE_VERSION}_qualite.parquet"
@@ -625,6 +727,9 @@ def extract_indicators(annee: int, fusions: dict[str, list[str]] | None = None) 
     zeros_annee = df_ind.loc[zero_non_publie & (df_ind["annee"] == annee), ["code_epci", "id_orec"]]
     df_ind = df_ind[~zero_non_publie]
     df_ind = _dedupliquer(df_ind)
+    paris = _paris_par_difference(df_ind)
+    if not paris.empty:
+        df_ind = pd.concat([df_ind, paris], ignore_index=True)
 
     _empty_qualite = pd.DataFrame(columns=_ALL_CODES)
     _empty_qualite.index.name = "code_epci"
@@ -689,6 +794,12 @@ def extract_indicators(annee: int, fusions: dict[str, list[str]] | None = None) 
     df_qualite = _pivot("methode")
 
     df_qualite = df_qualite.replace("exact", "ok")
+    # Paris : "difference_mgp" à la place de "ok", une qualité dégradée
+    # (extrapolé, secret_stat) l'emporte, comme pour les fusions.
+    if CODE_COMMUNE_PARIS in df_qualite.index:
+        df_qualite.loc[CODE_COMMUNE_PARIS] = df_qualite.loc[CODE_COMMUNE_PARIS].replace(
+            "ok", QUALITE_DIFFERENCE_MGP
+        )
 
     hors_be_col = "EC_EMIS_INDUSTRIE_HORS_BE"
     ind_col     = "EC_EMIS_INDUSTRIE"
@@ -733,13 +844,14 @@ def extract_indicators(annee: int, fusions: dict[str, list[str]] | None = None) 
         fusions = load_fusions_epci()
     df_wide, df_qualite = _recomposer_fusions(df_wide, df_qualite, fusions, annee)
 
-    n_epci    = len(df_wide)
-    conso_tot = df_wide["EC_CONSO_TOTAL"].sum(skipna=True)
-    emis_tot  = df_wide["EC_EMIS_TOTAL"].sum(skipna=True)
+    # Totaux sur les seuls EPCI : les EPT et Paris subdivisent la MGP.
+    codes_ept = set(df_raw.loc[df_raw.get("maille", pd.Series("EPCI", index=df_raw.index)) == "EPT", "code_epci"])
+    epci = df_wide[~df_wide.index.isin(codes_ept | {CODE_COMMUNE_PARIS})]
     log.info(
-        f"Énergie-climat {annee} : {n_epci} EPCI - "
-        f"conso totale = {conso_tot:,.0f} GWh, "
-        f"émissions totales = {emis_tot:,.1f} ktCO2e/an"
+        f"Énergie-climat {annee} : {len(epci)} EPCI, {len(df_wide.index.intersection(list(codes_ept)))} EPT"
+        f"{', Paris' if CODE_COMMUNE_PARIS in df_wide.index else ''} - "
+        f"conso totale = {epci['EC_CONSO_TOTAL'].sum(skipna=True):,.0f} GWh, "
+        f"émissions totales = {epci['EC_EMIS_TOTAL'].sum(skipna=True):,.1f} ktCO2e/an"
     )
 
     INTERIM_DIR.mkdir(parents=True, exist_ok=True)

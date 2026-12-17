@@ -261,6 +261,74 @@ class TestExtractIndicators:
         assert valeurs.loc["B", "EC_EMIS_TOTAL"] == 120.0
 
 
+class TestParisParDifference:
+    """Paris (75056) = MGP - somme des EPT, cf. docstring du module."""
+
+    MGP, E1, E2 = ec.CODE_EPCI_MGP, "200057875", "200057867"
+
+    def _bouquet(self, lignes):
+        """Lignes (code, annee, id_orec, valeur[, confidentiel]) ; maille déduite du code."""
+        rows = []
+        for code, annee, id_orec, valeur, *conf in lignes:
+            rows.append({
+                "code_epci": code, "annee": annee, "id_orec": id_orec, "valeur": valeur,
+                "confidentiel": bool(conf[0]) if conf else False, "code_region": "11",
+                "completude": False, "maille": "EPCI" if code == self.MGP else "EPT",
+            })
+        df = pd.DataFrame(rows)
+        df["annee"] = df["annee"].astype("Int64")
+        return df
+
+    def _base(self):
+        return [
+            (self.MGP, 2022, ID_TOTAL, 100.0), (self.MGP, 2022, "0101.0110", 30.0),
+            (self.E1, 2022, ID_TOTAL, 40.0), (self.E1, 2022, "0101.0110", 30.0),
+            (self.E2, 2022, ID_TOTAL, 25.0),  # déchets non publiés : contribue 0
+        ]
+
+    def test_difference_par_indicateur_secteur_absent_compte_zero(self):
+        paris = ec._paris_par_difference(self._bouquet(self._base()), n_ept=2).set_index("id_orec")
+        assert (paris["code_epci"] == ec.CODE_COMMUNE_PARIS).all()
+        assert paris.loc[ID_TOTAL, "valeur"] == 35.0
+        assert paris.loc["0101.0110", "valeur"] == 0.0
+        assert (paris["maille"] == "COMMUNE").all()
+
+    def test_total_d_un_ept_manquant_pas_de_difference(self):
+        lignes = [l for l in self._base() if not (l[0] == self.E2 and l[2] == ID_TOTAL)]
+        assert ec._paris_par_difference(self._bouquet(lignes), n_ept=2).empty
+
+    def test_ept_masque_rend_paris_masque(self):
+        lignes = self._base() + [(self.E2, 2022, "0101.0105", float("nan"), True),
+                                 (self.MGP, 2022, "0101.0105", 50.0)]
+        paris = ec._paris_par_difference(self._bouquet(lignes), n_ept=2).set_index("id_orec")
+        assert paris.loc["0101.0105", "confidentiel"] and pd.isna(paris.loc["0101.0105", "valeur"])
+
+    def test_difference_negative_ecartee(self, caplog):
+        lignes = self._base() + [(self.E1, 2022, "0101.0105", 20.0), (self.MGP, 2022, "0101.0105", 10.0)]
+        with caplog.at_level("WARNING"):
+            paris = ec._paris_par_difference(self._bouquet(lignes), n_ept=2)
+        assert "0101.0105" not in set(paris["id_orec"]) and "négatif" in caplog.text
+
+    def test_sans_ressource_ept_rien(self):
+        raw = _raw(("A", 2021, 1.0, "84", False))
+        assert ec._paris_par_difference(raw).empty
+
+    def test_extract_indicators_paris_extrapole_et_qualite(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(ec, "INTERIM_DIR", tmp_path)
+        monkeypatch.setattr(ec, "_RAW_CACHE_PATH", tmp_path / "raw.parquet")
+        TestEpciACheval._referentiel(monkeypatch, {self.MGP: ["11"]})
+        monkeypatch.setattr(ec, "_N_EPT_MGP", 2)
+        monkeypatch.setattr(ec, "_load_raw", lambda: self._bouquet(self._base()))
+        # 2022 publié : différence exacte ; 2021 non publié : repli sur 2022.
+        valeurs, qualites = ec.extract_indicators(2022)
+        assert valeurs.loc[ec.CODE_COMMUNE_PARIS, "EC_EMIS_TOTAL"] == 35.0
+        assert qualites.loc[ec.CODE_COMMUNE_PARIS, "EC_EMIS_TOTAL"] == ec.QUALITE_DIFFERENCE_MGP
+        assert valeurs.loc[self.E1, "EC_EMIS_TOTAL"] == 40.0
+        valeurs, qualites = ec.extract_indicators(2021)
+        assert valeurs.loc[ec.CODE_COMMUNE_PARIS, "EC_EMIS_TOTAL"] == 35.0
+        assert qualites.loc[ec.CODE_COMMUNE_PARIS, "EC_EMIS_TOTAL"] == "extrapolé"
+
+
 class TestLoadRaw:
     CSV = pd.DataFrame({
         "code_region": ["84", "27-84", "84"],
@@ -271,6 +339,24 @@ class TestLoadRaw:
         "confidentiel": ["0", "0", "1"],
         "completude": ["0", "1", "0"],
     })
+    # Ressource EPT du bouquet : code_ept / nom_ept, sans completude.
+    EPT = pd.DataFrame({
+        "code_region": ["11"], "nom_ept": ["Est Ensemble"], "code_ept": ["200057875"],
+        "annee_ref": ["2022"], "id_indicateur": [ID_TOTAL], "valeur": ["678,9"], "confidentiel": ["0"],
+    })
+
+    def _telechargement(self, url):
+        return self.EPT.copy() if url == ec._URL_EPT else self.CSV.copy()
+
+    def test_ressource_ept_renommee_et_marquee(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(ec, "INTERIM_DIR", tmp_path)
+        monkeypatch.setattr(ec, "_RAW_CACHE_PATH", tmp_path / "raw.parquet")
+        monkeypatch.setattr(ec, "_download_csv", self._telechargement)
+        raw = ec._load_raw()
+        ept = raw[raw["maille"] == "EPT"]
+        assert list(ept["code_epci"]) == ["200057875"] and ept["valeur"].iloc[0] == pytest.approx(678.9)
+        assert not ept["completude"].any()
+        assert set(raw.loc[raw["maille"] == "EPCI", "code_epci"]) == {"200070308", "200000628"}
 
     def test_code_region_et_completude_conserves_et_cache_ancien_ignore(self, tmp_path, monkeypatch):
         monkeypatch.setattr(ec, "INTERIM_DIR", tmp_path)
@@ -279,11 +365,11 @@ class TestLoadRaw:
         # Cache frais mais d'avant la règle : sans code_region ni completude.
         pd.DataFrame({"code_epci": ["x"], "annee": [2021], "id_orec": [ID_TOTAL],
                       "valeur": [1.0], "confidentiel": [False]}).to_parquet(cache)
-        monkeypatch.setattr(ec, "_download_csv", lambda url: self.CSV.copy())
+        monkeypatch.setattr(ec, "_download_csv", self._telechargement)
 
         raw = ec._load_raw()
         assert set(ec._RAW_COLONNES) <= set(raw.columns)
-        par_annee = raw.set_index("annee")
+        par_annee = raw[raw["maille"] == "EPCI"].set_index("annee")
         assert par_annee.loc[2022, "completude"].all()
         assert par_annee.loc[2022, "code_region"].iloc[0] == "27-84"
         assert not par_annee.loc[2021, "completude"].any()

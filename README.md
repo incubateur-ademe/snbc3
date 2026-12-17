@@ -188,7 +188,7 @@ traj-ges/
 │   ├── agreste.py           # RPG + RA 2020 (Solagro) : SAU, cultures, cheptels
 │   ├── mobilite_dt.py       # Émissions et consommations domicile-travail (INSEE x SDES)
 │   ├── parc_vehicules.py    # Parc de véhicules SDES (VP, VUL, PL, bus)
-│   ├── energie_climat.py    # OREC : consommations et émissions observées par EPCI
+│   ├── energie_climat.py    # OREC : consommations et émissions observées par EPCI et EPT
 │   ├── citepa_igt.py        # CITEPA IGT : émissions observées aux DROM
 │   └── aldo.py              # ADEME ALDO : flux UTCATF + surface forestière
 │
@@ -221,7 +221,7 @@ traj-ges/
 
 | Fichier | Contenu |
 |---|---|
-| `bdd_epci.parquet` | Indicateurs, format long : une ligne par territoire x indicateur x année, avec `unite`, `source`, `qualite` (`ok` / `interpolé` / `secret_stat` ; OREC, EPCI à cheval sur deux régions : `interpolé_cheval` / `extrapolé_cheval` / `cheval_non_verifiable`). Manifeste `bdd_epci_manifest.json` |
+| `bdd_epci.parquet` | Indicateurs, format long : une ligne par territoire x indicateur x année, avec `unite`, `source`, `qualite` (`ok` / `interpolé` / `secret_stat` ; OREC, EPCI à cheval sur deux régions : `interpolé_cheval` / `extrapolé_cheval` / `cheval_non_verifiable` ; Paris : `difference_mgp`). Manifeste `bdd_epci_manifest.json` |
 | `bdd_epci_wide.xlsx` | Mêmes données en format large (`CODE_ANNEE`), injecté dans l'onglet `Data_EPCI` du classeur |
 | `resultats_territorialises.parquet` | Trajectoire par territoire x sous-secteur x année, brute et recalée. Cf. [dictionnaire](docs/resultats_territorialises.md) |
 
@@ -255,7 +255,7 @@ d'ouvrir une pull request, et le niveau `excel` si la modification touche le cla
 | `test_territorialize.py` | Moteur de territorialisation, recalage, mode additif UTCATF, zones et trajectoires DROM |
 | `test_dju.py` | Calcul et interpolation des DJU |
 | `test_ept.py` | EPT et Paris : agrégation, conservation, absence de double compte |
-| `test_energie_climat.py` | OREC : valeur retenue par EPCI, EPCI à cheval sur deux régions, EPCI fusionnés, déduplication, substitution Grand Est, expiration du cache |
+| `test_energie_climat.py` | OREC : valeur retenue par EPCI, EPCI à cheval sur deux régions, EPCI fusionnés, ressource EPT et Paris par différence, déduplication, substitution Grand Est, expiration du cache |
 | `test_geo_epci.py` | Référentiel des EPCI : détection des fusions entre deux millésimes Insee, libellés des EPCI absents de geo.api.gouv.fr |
 | `test_parc_vehicules.py` | Parc SDES : catégories des deux éditions du fichier, communes corses, codes fictifs exclus ; une source en échec arrête la BDD |
 | `test_overrides.py`, `test_territoire_resolver.py`, `test_api.py` | Surcharges, résolution des codes, endpoints |
@@ -310,9 +310,9 @@ Autres scripts : `generate_sources_doc.py`, `generate_territorialize_doc.py`,
   du territoire. Paris (75056), hors EPT, porte `niveau_geo = "COMMUNE"` pour que EPT + Paris
   partitionnent exactement la MGP. Ils sont calculés pour les indicateurs issus de données
   communales, DJU (centroïde pondéré par la population, `compute_infra_centroids`) et Omphale
-  compris. Pas de donnée OREC à cette maille : le recalage y dégrade en `non_recale_absent`,
-  sauf l'UTCATF (ALDO). `check_conservation_ept` vérifie Σ EPT + Paris = MGP pour les seuls
-  stocks. Les totaux (`compute_totaux`) et `ecart_conservation` excluent EPT et Paris pour ne
+  compris. Données OREC : ressource EPT distincte du bouquet, et Paris par différence MGP - Σ EPT
+  (qualité `difference_mgp`, cf. `sources/energie_climat.py`). `check_conservation_ept` vérifie
+  Σ EPT + Paris = MGP pour les seuls stocks agrégés depuis les communes. Les totaux (`compute_totaux`) et `ecart_conservation` excluent EPT et Paris pour ne
   pas compter deux fois la MGP.
 - **Arrondissements PLM.** FLORES et la mobilité domicile-travail publient au niveau des
   arrondissements de Paris, Lyon et Marseille : `regrouper_arrondissements_plm` les regroupe
