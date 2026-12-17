@@ -20,10 +20,13 @@ CSV équivalent, une quinzaine de fois plus lourd, n'est écrit qu'avec `--csv`.
 **EPT et Paris.** Les 11 établissements publics territoriaux et Paris (subdivisions
 de la Métropole du Grand Paris) sont territorialisés comme n'importe quel
 EPCI, mais exclus de `ecart_conservation` (sinon la contribution de la MGP
-serait comptée deux fois). Leur recalage dégrade proprement vers `qualite =
-"non_recale_absent"` (facteur 1, pass-through) là où aucune donnée OREC/IGT
-n'existe à cette maille - sauf pour l'UTCATF, calé sur ALDO qui est
-disponible à l'échelle EPT.
+serait comptée deux fois). Leur recalage s'appuie sur la ressource EPT du
+bouquet OREC (Airparif / AREC Île-de-France) et, pour Paris, sur la différence
+MGP - somme des EPT ; l'UTCATF est calé sur ALDO, disponible à ces mailles. Comme
+pour les EPCI franciliens, les postes que l'OREC ne publie pas (consommations des
+déchets et des autres transports, émissions des déchets de certains EPT) restent
+`pivot_absent`. Règle :
+[sources/energie_climat.py](../sources/energie_climat.py).
 
 ## Colonnes
 
@@ -79,9 +82,9 @@ de `config/traj_supra.yaml`. Détail des pivots DROM par sous-secteur :
 | `non_recale_absent` | Donnée observée manquante pour le recalage : `recal_factor` laissé à 1 |
 | `non_recale_secteur_nul` | Somme brute nulle en année de référence pour ce (EPCI, secteur) : `recal_factor` laissé à 1 |
 
-Répartition sur le millésime 2021 (hexagone et DROM) : 86 % `ok`, 9 % `pass_through_sans_recalage`
-(UTCATF hors inventaire, CSC), 2 % `pivot_absent`, 2 % `non_recale_absent` (consommations aux DROM,
-EPT et Paris), moins de 1 % `non_recale_secteur_nul`.
+Répartition sur le millésime 2021 (hexagone et DROM) : 87 % `ok`, 9 % `pass_through_sans_recalage`
+(UTCATF hors inventaire, CSC), 2 % `pivot_absent`, 1 % `non_recale_absent` (consommations aux DROM),
+moins de 1 % `non_recale_secteur_nul`.
 
 ## EPCI à cheval sur deux régions
 

@@ -22,16 +22,15 @@ Entrées :
     des DROM dans les bilans énergie (classeur publié, scripts/publier_snbc3.py).
 
 EPT et Paris (niveau_geo EPT/COMMUNE, pipeline.aggregate) : territorialisés
-comme n'importe quel EPCI (mêmes pivots, mêmes corrections, même recalage -
-qui dégrade proprement vers `QUALITE_NON_RECALE_ABSENT` puisqu'aucune donnée
-OREC/IGT n'existe à cette maille), à une exception près : ils sont exclus de
-la somme de conservation nationale (`ecart_conservation`) pour ne jamais
-compter deux fois la contribution de leur EPCI parent, la Métropole du Grand
-Paris. Leur couverture de pivots est partielle (agriculture, transport,
-industrie, emplois - pas de résidentiel/tertiaire/DJU/Omphale/énergie-climat) :
-un sous-secteur dont le pivot n'existe pas à leur maille n'apparaît
-simplement pas dans leurs lignes de sortie (pas de ligne NaN taguée
-`pivot_absent` - cette dégradation existe pour d'autres cas, pas celui-ci).
+comme n'importe quel EPCI (mêmes pivots, mêmes corrections, même recalage,
+sur les données OREC de la ressource EPT du bouquet et, pour Paris, sur la
+différence MGP - EPT - cf. sources.energie_climat), à une exception près :
+ils sont exclus de la somme de conservation nationale (`ecart_conservation`)
+pour ne jamais compter deux fois la contribution de leur EPCI parent, la
+Métropole du Grand Paris. Un sous-secteur dont le pivot n'existe pas à leur
+maille n'apparaît simplement pas dans leurs lignes de sortie (pas de ligne
+NaN taguée `pivot_absent` - cette dégradation existe pour d'autres cas, pas
+celui-ci).
 
 Cf. la formule dans le rapport méthodologique (docs/, §3.1) et l'onglet CALCUL
 du classeur (standalone_tool/README.md).
@@ -784,8 +783,7 @@ def territorialize(
     # Les lignes EPT et COMMUNE (Paris - pipeline.aggregate) sont des
     # subdivisions imbriquées dans un seul EPCI (la Métropole du Grand Paris).
     # Elles reçoivent, comme n'importe quel EPCI, une trajectoire calculée là
-    # où leurs pivots existent (cf. README, notes techniques : couverture partielle -
-    # agriculture/transport/industrie/emplois seulement) - mais ne doivent
+    # où leurs pivots existent (cf. README, notes techniques) - mais ne doivent
     # JAMAIS entrer dans Σ(valeur_brute) du contrôle de conservation
     # nationale (`ecart_conservation`) : les compter à côté de la MGP y
     # doublonnerait sa contribution. `NIVEAU_GEO_PARTITION` isole la vraie

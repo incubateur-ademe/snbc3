@@ -110,8 +110,8 @@ recherche et vaut 0.
   signalée à la génération, ses lignes ne sont pas créées, ses territoires
   produisent des zéros. Les EPCI d'une zone non territorialisée (Mayotte) ne
   sont pas proposés.
-- Pivot ou donnée de recalage sans valeur pour la sélection (EPT, secret
-  statistique) : la valeur remonte vide, pas un faux zéro, et la cellule
+- Pivot ou donnée de recalage sans valeur pour la sélection (poste non
+  publié par l'OREC, secret statistique) : la valeur remonte vide, pas un faux zéro, et la cellule
   « Correction manuelle » est surlignée en orange
   (`_warn_valeur_territoire_absente`) tant qu'elle n'est pas renseignée.
 - Recalage important : le bloc ③ affiche, par donnée de recalage, le ratio

@@ -68,10 +68,9 @@ NIVEAU_GEO_TOTAL   = "TOTAL"
 # est une subdivision imbriquée, à exclure de ces calculs.
 NIVEAUX_GEO_PARTITION = {NIVEAU_GEO_EPCI, NIVEAU_GEO_TOTAL}
 
-CODE_EPCI_MGP = "200054781"
-# CODE_COMMUNE_PARIS / NOM_COMMUNE_PARIS : source de vérité dans
-# sources.geo_epci (réutilisées telles quelles pour les centroïdes DJU).
-from sources.geo_epci import CODE_COMMUNE_PARIS, NOM_COMMUNE_PARIS  # noqa: E402
+# CODE_EPCI_MGP / CODE_COMMUNE_PARIS / NOM_COMMUNE_PARIS : source de vérité
+# dans sources.geo_epci (réutilisées par les centroïdes DJU et l'OREC).
+from sources.geo_epci import CODE_COMMUNE_PARIS, CODE_EPCI_MGP, NOM_COMMUNE_PARIS  # noqa: E402
 
 
 class SourceEnEchec(RuntimeError):
@@ -757,7 +756,9 @@ def build_bdd(
         try:
             from sources.energie_climat import extract_indicators as _extract_ec_ref
             _df_ec_preload, _df_ec_qualite_preload = _extract_ec_ref(annee)
-            ec_epcis = set(_df_ec_preload.index)
+            # EPT et Paris (ressource EPT du bouquet, Paris par différence) :
+            # contrôlés à part, sur leur propre liste de référence.
+            ec_epcis = set(_df_ec_preload.index) - ref_epts - {CODE_COMMUNE_PARIS}
             in_ec_not_geo = ec_epcis - geo_epcis
             in_geo_not_ec = geo_epcis - ec_epcis
             if in_ec_not_geo:
@@ -908,9 +909,18 @@ def build_bdd(
                     df_q_long, on=["code_epci", "code_indicateur"], how="left"
                 )
                 df_long_ec["qualite"]  = df_long_ec["qualite"].fillna("ok")
-                df_long_ec["nom_epci"] = df_long_ec["code_epci"].map(epci_names).fillna("")
+                noms = {
+                    **epci_names,
+                    **correspondance_ept.drop_duplicates("code_epci").set_index("code_epci")["nom_epci"].to_dict(),
+                    CODE_COMMUNE_PARIS: NOM_COMMUNE_PARIS,
+                }
+                df_long_ec["nom_epci"] = df_long_ec["code_epci"].map(noms).fillna("")
                 all_frames.append(df_long_ec)
-                _warn_coverage("ENERGIE_CLIMAT", set(df_long_ec["code_epci"].unique()), ref_epcis)
+                codes_ec = set(df_long_ec["code_epci"].unique())
+                _warn_coverage("ENERGIE_CLIMAT", codes_ec - ref_epts - {CODE_COMMUNE_PARIS}, ref_epcis)
+                _warn_coverage("ENERGIE_CLIMAT (EPT)", codes_ec & ref_epts, ref_epts)
+                if CODE_COMMUNE_PARIS not in codes_ec:
+                    log.warning("ENERGIE_CLIMAT : Paris absent (différence MGP - EPT non calculable)")
         except Exception as e:
             echecs.append(_echec(f"Énergie-climat {annee}", e))
 
